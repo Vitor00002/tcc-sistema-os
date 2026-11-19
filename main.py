@@ -7,16 +7,43 @@ import requests
 import re
 from datetime import datetime
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PASTA_ENTRADA = r"C:\Users\vitor_dfz2to2\Documents\fotos"
+PASTA_CLIENTES = r"C:\Users\vitor_dfz2to2\Documents\Ordem de servicos"  # <-- AJUSTE PARA A PASTA RAIZ DAS OS
 PASTA_QUARENTENA = os.path.join(PASTA_ENTRADA, "QUARENTENA")
 PASTA_PENDENTES = os.path.join(PASTA_ENTRADA, "PENDENTES")
-ARQUIVO_DESTINOS = "dest.txt"
-ARQUIVO_HISTORICO = "historico.txt"
+ARQUIVO_DESTINOS = os.path.join(BASE_DIR, "dest.txt")
+ARQUIVO_HISTORICO = os.path.join(BASE_DIR, "historico.txt")
 IP_NOTIFICACAO = "https://192.168.2.129/noti_pasta_ARQ_servidor2"
 
-for pasta in [PASTA_QUARENTENA, PASTA_PENDENTES]:
+for pasta in [PASTA_ENTRADA, PASTA_QUARENTENA, PASTA_PENDENTES]:
     if not os.path.exists(pasta):
         os.makedirs(pasta)
+
+def atualizar_destinos():
+    if not os.path.exists(PASTA_CLIENTES):
+        print(f"[!] Pasta de clientes não encontrada: {PASTA_CLIENTES}")
+        return
+
+    caminhos_os = []
+    for raiz, pastas, _ in os.walk(PASTA_CLIENTES):
+        for pasta in pastas:
+            if re.match(r'(?i)^os\.\d+', pasta):
+                caminhos_os.append(os.path.join(raiz, pasta))
+
+    with open(ARQUIVO_DESTINOS, 'w', encoding='utf-8') as f:
+        for caminho in caminhos_os:
+            f.write(caminho + "\n")
+
+def buscar_destino_os(os_numero):
+    if os_numero and os.path.exists(ARQUIVO_DESTINOS):
+        with open(ARQUIVO_DESTINOS, 'r', encoding='utf-8') as f:
+            for linha in f:
+                linha_limpa = linha.strip().rstrip("\\/")
+                padrao_busca = rf"(?:\\|/){re.escape(os_numero)}$"
+                if re.search(padrao_busca, linha_limpa, re.IGNORECASE):
+                    return linha_limpa
+    return None
 
 def calcular_hash_local(caminho_arquivo):
     sha256_hash = hashlib.sha256()
@@ -29,20 +56,20 @@ def enviar_alerta(titulo, tag, mensagem):
     headers = {"Priority": "5", "Tags": tag, "Title": titulo}
     try:
         requests.post(IP_NOTIFICACAO, data=mensagem, headers=headers, verify=False, timeout=3)
-    except:
+    except Exception:
         pass
 
 def extrair_e_limpar_os(nome_midia):
     padrao = r'(?i)(?:os[-_.\s]*)?0*(\d+)'
     match = re.search(padrao, nome_midia)
-    
+
     if match:
         numeros = match.group(1)
         os_oficial = f"OS.00{str(int(numeros))}"
         nome_limpo = re.sub(padrao, os_oficial, nome_midia, count=1)
         nome_limpo = nome_limpo.replace(" ", "-")
         return os_oficial, nome_limpo
-        
+
     return None, nome_midia.replace(" ", "-")
 
 def registrar_historico(os_numero, nome_arquivo, caminho_destino):
@@ -55,32 +82,73 @@ def registrar_historico(os_numero, nome_arquivo, caminho_destino):
     except Exception as e:
         print(f"[!] Erro ao gravar histórico: {e}")
 
+def reprocessar_pendentes():
+    pendentes = [
+        f for f in os.listdir(PASTA_PENDENTES)
+        if os.path.isfile(os.path.join(PASTA_PENDENTES, f))
+        and not f.endswith('.sha256')
+    ]
+
+    if not pendentes:
+        return
+
+    atualizar_destinos()
+
+    for nome_midia in pendentes:
+        try:
+            caminho_pendente = os.path.join(PASTA_PENDENTES, nome_midia)
+            os_numero, os_limpa = extrair_e_limpar_os(nome_midia)
+            pasta_destino = buscar_destino_os(os_numero)
+
+            if pasta_destino:
+                extensao = os_limpa.lower().split('.')[-1]
+                pasta_fotos_final = os.path.join(pasta_destino, "FOTOS")
+                if extensao != 'pdf' and not os.path.exists(pasta_fotos_final):
+                    os.makedirs(pasta_fotos_final)
+
+                pasta_alvo = pasta_fotos_final if extensao != 'pdf' else pasta_destino
+                destino_final = os.path.join(pasta_alvo, os_limpa)
+                shutil.move(caminho_pendente, destino_final)
+                registrar_historico(os_numero, os_limpa, destino_final)
+                print(f"[REPROCESSADO] {nome_midia} -> {destino_final}")
+        except PermissionError:
+            continue
+        except Exception as e:
+            print(f"[!] Erro ao reprocessar pendente {nome_midia}: {e}")
+
 def processar_arquivos():
     lock_path = os.path.join(PASTA_ENTRADA, "lock_dir")
     try:
         os.mkdir(lock_path)
     except FileExistsError:
-        # TRATAMENTO DE TRAVA VELHA (STALE LOCK / DEADLOCK RECOVERY)
         tempo_atual = time.time()
         try:
             tempo_trava = os.path.getmtime(lock_path)
-            # Se a trava existe há mais de 15 minutos (900 segundos), o processo anterior crachou
             if (tempo_atual - tempo_trava) > 900:
                 print("[!] Trava morta (Stale Lock) detetada. Removendo bloqueio zumbi...")
                 os.rmdir(lock_path)
-                os.mkdir(lock_path)  # Adquire a trava recém-libertada
+                os.mkdir(lock_path)
             else:
-                return  # O processo atual é recente e ainda está a trabalhar (concorrência normal)
-        except Exception:
-            return  # Em caso de falha de leitura de I/O, aborta e tenta no próximo ciclo
+                print("[BLOQUEIO] Pasta lock_dir já existe. Aguardando liberação...")
+                return
+        except Exception as e:
+            print(f"[ERRO LOCK] {e}")
+            return
 
     try:
-        sidecars = [f for f in os.listdir(PASTA_ENTRADA) if f.endswith('.sha256') and os.path.isfile(os.path.join(PASTA_ENTRADA, f))]
-        
+        # Só processa mídias que já possuem o arquivo gatilho .sha256 criado pelo Node.js
+        sidecars = [
+            f for f in os.listdir(PASTA_ENTRADA)
+            if f.endswith('.sha256') and os.path.isfile(os.path.join(PASTA_ENTRADA, f))
+        ]
+
+        if sidecars:
+            atualizar_destinos()
+
         for sidecar in sidecars:
             try:
                 caminho_sidecar = os.path.join(PASTA_ENTRADA, sidecar)
-                nome_midia = sidecar.replace('.sha256', '')
+                nome_midia = sidecar[:-7]  # Remove '.sha256' do final
                 caminho_midia = os.path.join(PASTA_ENTRADA, nome_midia)
 
                 if not os.path.exists(caminho_midia):
@@ -88,75 +156,77 @@ def processar_arquivos():
 
                 with open(caminho_sidecar, 'r', encoding='utf-8') as f:
                     hash_esperado = f.read().strip()
-                    
+
                 if hash_esperado != calcular_hash_local(caminho_midia):
-                    print(f"[ERRO CRÍTICO] Bit-flip em {nome_midia}. Movendo para QUARENTENA.")
+                    print(f"[QUARENTENA] Bit-flip detetado em {nome_midia}.")
                     shutil.move(caminho_midia, os.path.join(PASTA_QUARENTENA, nome_midia))
                     shutil.move(caminho_sidecar, os.path.join(PASTA_QUARENTENA, sidecar))
                     continue
-                    
-                os.remove(caminho_sidecar)
 
                 os_numero, os_limpa = extrair_e_limpar_os(nome_midia)
                 extensao = os_limpa.lower().split('.')[-1]
-                
+
                 if extensao in ['mp4', 'mov', 'avi', 'mkv']:
-                    cmd_ffprobe = ['ffprobe', '-v', 'error', '-select_streams', 'v', '-of', 'default=noprint_wrappers=1:nokey=1', '-show_entries', 'stream=r_frame_rate', caminho_midia]
+                    cmd_ffprobe = [
+                        'ffprobe', '-v', 'error', '-select_streams', 'v',
+                        '-of', 'default=noprint_wrappers=1:nokey=1',
+                        '-show_entries', 'stream=r_frame_rate', caminho_midia
+                    ]
                     try:
                         saida_fps = subprocess.check_output(cmd_ffprobe).decode('utf-8').strip()
                         num, den = saida_fps.split('/')
                         fps = int(num) / int(den) if int(den) > 0 else int(num)
-                        
+
                         if fps > 30:
                             caminho_temp = os.path.join(PASTA_ENTRADA, f"temp_{nome_midia}")
-                            assinatura_metadata = f"Cadeia de Custodia. Hash Original Validado: {hash_esperado}. Triage: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-                            
+                            assinatura_metadata = (
+                                f"Cadeia de Custodia. Hash Original Validado: {hash_esperado}. "
+                                f"Triage: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+                            )
+
                             subprocess.run([
-                                'ffmpeg', '-i', caminho_midia, '-r', '30', '-c:v', 'libx264', 
-                                '-preset', 'fast', '-crf', '23', '-c:a', 'copy', 
-                                '-metadata', f'comment={assinatura_metadata}', 
+                                'ffmpeg', '-i', caminho_midia, '-r', '30', '-c:v', 'libx264',
+                                '-preset', 'fast', '-crf', '23', '-c:a', 'copy',
+                                '-metadata', f'comment={assinatura_metadata}',
                                 caminho_temp, '-y', '-loglevel', 'error'
                             ])
                             os.replace(caminho_temp, caminho_midia)
                     except Exception as e:
-                        print(f"Erro ao processar framerate/metadados: {e}")
+                        print(f"[!] Erro ao processar framerate/metadados em {nome_midia}: {e}")
 
-                pasta_destino = None
-                
-                if os_numero and os.path.exists(ARQUIVO_DESTINOS):
-                    with open(ARQUIVO_DESTINOS, 'r', encoding='utf-8') as f:
-                        for linha in f:
-                            linha_limpa = linha.strip()
-                            padrao_busca = rf"(?:\\|/){os_numero}$"
-                            if re.search(padrao_busca, linha_limpa):
-                                pasta_destino = linha_limpa
-                                break
+                pasta_destino = buscar_destino_os(os_numero)
 
                 if not pasta_destino:
                     nome_erro = os_numero if os_numero else "SEM_OS"
                     enviar_alerta("ERRO--Destino/OS inexistente", "warning,man_shrugging", nome_erro)
-                    
+
                     destino_pendente = os.path.join(PASTA_PENDENTES, os_limpa)
                     shutil.move(caminho_midia, destino_pendente)
+                    os.remove(caminho_sidecar)
                     registrar_historico(os_numero, os_limpa, destino_pendente)
+                    print(f"[PENDENTE] {nome_midia} (OS: {nome_erro}) -> {destino_pendente}")
                 else:
                     pasta_fotos_final = os.path.join(pasta_destino, "FOTOS")
                     if extensao != 'pdf' and not os.path.exists(pasta_fotos_final):
                         os.makedirs(pasta_fotos_final)
-                    
+
                     pasta_alvo = pasta_fotos_final if extensao != 'pdf' else pasta_destino
                     destino_final = os.path.join(pasta_alvo, os_limpa)
                     shutil.move(caminho_midia, destino_final)
+                    os.remove(caminho_sidecar)
                     registrar_historico(os_numero, os_limpa, destino_final)
-            
-            except PermissionError:
+                    print(f"[OK] {nome_midia} -> {destino_final}")
+
+            except PermissionError as e:
+                print(f"[AGUARDANDO] Arquivo em uso ({sidecar}): {e}")
                 continue
             except Exception as e:
                 print(f"[!] Erro inesperado no arquivo {sidecar}: {e}")
                 continue
 
+        reprocessar_pendentes()
+
     finally:
-        # A remoção do lock só ocorre se o script chegar ao fim do ciclo sem crachar
         if os.path.exists(lock_path):
             try:
                 os.rmdir(lock_path)
@@ -164,6 +234,9 @@ def processar_arquivos():
                 pass
 
 if __name__ == "__main__":
+    print(f"🚀 Motor Python iniciado. Monitorando: {PASTA_ENTRADA}")
+    print(f"📂 Mapeando OS em: {PASTA_CLIENTES}")
+    atualizar_destinos()
     while True:
         processar_arquivos()
         time.sleep(2)
