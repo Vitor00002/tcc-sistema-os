@@ -73,7 +73,7 @@ def extrair_e_limpar_os(nome_midia):
     return None, nome_midia.replace(" ", "-")
 
 def registrar_historico(os_numero, nome_arquivo, caminho_destino):
-    agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     os_str = os_numero if os_numero else "SEM_OS"
     linha_log = f"[{agora}] OS: {os_str} | ARQUIVO: {nome_arquivo} | MOVIDO PARA: {caminho_destino}\n"
     try:

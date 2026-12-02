@@ -17,6 +17,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.post('/upload-binario', (req, res) => {
     // 1. VALIDAÇÃO DE AUTENTICAÇÃO (Bearer Token)
+    const tInicioUpload = Date.now(); // Marca exata do início da recepção (ms)
     const authHeader = req.headers['authorization'];
     if (!authHeader || authHeader !== `Bearer ${TOKEN_LAB}`) {
         console.warn(`[!] Tentativa de acesso bloqueada (IP: ${req.ip})`);
@@ -49,6 +50,12 @@ app.post('/upload-binario', (req, res) => {
             fs.writeFileSync(caminhoHash, fileHash, 'utf-8');
             console.log(`[+] Mídia autenticada e salva: ${nomeSeguro}`);
         }
+        const tFimUpload = Date.now();
+        const duracaoUploadMs = tFimUpload - tInicioUpload;
+        fs.appendFileSync(
+            path.join(__dirname, 'telemetria_node.csv'),
+            `${new Date(tInicioUpload).toISOString()};${nomeSeguro};${duracaoUploadMs}\n`
+        );
         res.status(200).send("Upload concluído.");
     });
 
