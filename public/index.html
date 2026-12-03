@@ -267,7 +267,7 @@
     async function processarEnvioAsync(index) {
       if (index >= filaDeEnvioGlobal.length) {
         logMsg("Lote finalizado.");
-        mostrarStatus("✅ Lote salvo no Computador!", "#28a745");
+        mostrarStatus("✅ Enviado ao servidor (aguardando validação)", "#28a745");
         liberarTela();
         setTimeout(function(){ window.location.reload(); }, 3000);
         return;
@@ -357,7 +357,7 @@
       };
 
       xhr.onload = function() {
-        if (xhr.status === 200) {
+        if (xhr.status >= 200 && xhr.status < 300) {
           logMsg("OK (" + (Date.now() - tInicioUpload) + "ms)");
           item.incrementar(item.blockId);
           processarEnvioAsync(index + 1);

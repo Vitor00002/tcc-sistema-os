@@ -45,18 +45,32 @@ app.post('/upload-binario', (req, res) => {
     const writeStream = fs.createWriteStream(caminhoDestino);
     req.pipe(writeStream);
 
-    writeStream.on('finish', () => {
-        if (fileHash) {
-            fs.writeFileSync(caminhoHash, fileHash, 'utf-8');
-            console.log(`[+] Mídia autenticada e salva: ${nomeSeguro}`);
+    writeStream.on('finish', async () => {
+        try {
+            if (fileHash) {
+                const caminhoSidecarTemp = `${caminhoDestino}.sha256.tmp`;
+                const caminhoSidecarFinal = caminhoHash; // já definido como `${nomeSeguro}.sha256`
+
+                await fs.promises.writeFile(caminhoSidecarTemp, fileHash, 'utf-8');
+                await fs.promises.rename(caminhoSidecarTemp, caminhoSidecarFinal);
+                console.log(`[+] Mídia autenticada e salva: ${nomeSeguro}`);
+            }
+
+            const tFimUpload = Date.now();
+            const duracaoUploadMs = tFimUpload - tInicioUpload;
+            await fs.promises.appendFile(
+                path.join(__dirname, 'telemetria_node.csv'),
+                `${new Date(tInicioUpload).toISOString()};${nomeSeguro};${duracaoUploadMs}\n`,
+                'utf-8'
+            );
+
+            res.status(202).send("Arquivo recebido pelo servidor. Aguardando validação de integridade.");
+        } catch (err) {
+            console.error(`[!] Erro ao finalizar gravação/sidecar: ${err.message}`);
+            if (!res.headersSent) {
+                res.status(500).send("Falha ao finalizar o upload.");
+            }
         }
-        const tFimUpload = Date.now();
-        const duracaoUploadMs = tFimUpload - tInicioUpload;
-        fs.appendFileSync(
-            path.join(__dirname, 'telemetria_node.csv'),
-            `${new Date(tInicioUpload).toISOString()};${nomeSeguro};${duracaoUploadMs}\n`
-        );
-        res.status(200).send("Upload concluído.");
     });
 
     writeStream.on('error', (err) => {
